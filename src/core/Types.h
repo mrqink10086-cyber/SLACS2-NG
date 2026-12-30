@@ -110,6 +110,14 @@ namespace slacs
 		double lastSettledGameHours{};
 		std::optional<ActiveSeconds> timedClearAt;
 		Revision revision{};
+
+		[[nodiscard]] bool hasLayers() const noexcept
+		{
+			for (const auto& region : regions) {
+				if (!region.layers.empty()) return true;
+			}
+			return false;
+		}
 	};
 
 	struct InteractionTarget
@@ -379,6 +387,7 @@ namespace slacs
 		std::uint64_t layerId{};
 		std::uint16_t textureIndex{};
 		TextureVariant variant{ TextureVariant::Normal };
+		float opacityScale{ 1.0F };
 	};
 
 	struct DesiredSpell

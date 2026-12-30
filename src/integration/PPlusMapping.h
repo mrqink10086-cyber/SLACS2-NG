@@ -39,7 +39,7 @@ namespace slacs
 		bool a_uniquePair)
 	{
 		if (!a_hasDirected) {
-			return a_stageTags;
+			return a_uniquePair ? a_stageTags : PPlusInteractionFlags{};
 		}
 		PPlusInteractionFlags flags{};
 		// SexLab P+/Source/Scripts/SexLabThread.psc defines no breast CTYPE;

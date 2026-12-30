@@ -71,7 +71,7 @@ namespace
 
 	struct OptionalTextureFixture
 	{
-		std::filesystem::path root = std::filesystem::temp_directory_path() /
+		std::filesystem::path root = std::filesystem::current_path() /
 			("slacs-overlay-drift-" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
 
 		OptionalTextureFixture()
@@ -202,6 +202,13 @@ namespace
 			"appending one layer writes only the four material keys for its new slot");
 		Expect(std::get<std::string>(fakeOverride.data.at({ Node(2), 9, 0 })) == "textures\\slacs2\\Vaginal\\body3.dds",
 			"the appended layer claims the next free RaceMenu slot");
+		const auto beforeFade = fakeOverride.writes;
+		target.layers.back().opacityScale = 0.5F;
+		adapter.reconcile(actor, target, Settings{});
+		Expect(fakeOverride.writes == beforeFade + 1 && std::get<float>(fakeOverride.data.at({ Node(2), 8, 255 })) == 0.5F,
+			"fading a single layer writes only its alpha");
+		adapter.reconcile(actor, target, Settings{});
+		Expect(fakeOverride.writes == beforeFade + 1, "repeated fade step writes nothing");
 	}
 
 	void CheckUnchangedTargetRepairsLiveMaterial()
@@ -636,6 +643,7 @@ namespace
 }
 
 int main()
+try
 {
 	CheckApiCallMetrics();
 	CheckTextureResourcePreflight();
@@ -656,4 +664,8 @@ int main()
 	CheckExplicitShutdownUnregistersCallback();
 	if (failures == 0) std::cout << "SLACS2 NG overlay checks passed\n";
 	return failures == 0 ? 0 : 1;
+}
+catch (const std::exception& error) {
+	std::cerr << "Overlay test exception: " << error.what() << '\n';
+	return 1;
 }

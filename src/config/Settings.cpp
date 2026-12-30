@@ -453,6 +453,8 @@ namespace slacs
 			       a_key == "naturalDecay" ||
 			       a_key == "rainAccelerates" ||
 			       a_key == "decayIntervalGameHours" ||
+			       a_key == "regionDecayHours" ||
+			       a_key == "gradualFade" ||
 			       a_key == "maxLayersPerRegion" ||
 			       a_key == "firstOwnedSlot" ||
 			       a_key == "layerRemovalOrder" ||
@@ -495,6 +497,20 @@ namespace slacs
 			}
 
 			ReadBool(a_root, "naturalDecay", value.naturalDecay, a_issues);
+			ReadBool(a_root, "gradualFade", value.gradualFade, a_issues);
+			if (const auto* hours = Find(a_root, "regionDecayHours")) {
+				if (hours->kind != JsonKind::Array || hours->array.size() != kRegionCount) {
+					AddIssue(a_issues, "regionDecayHours", SettingsIssueCode::Parse);
+				} else {
+					for (std::size_t i = 0; i < kRegionCount; ++i) {
+						if (hours->array[i].kind != JsonKind::Number) {
+							AddIssue(a_issues, "regionDecayHours", SettingsIssueCode::Parse);
+							break;
+						}
+						value.regionDecayHours[i] = hours->array[i].number;
+					}
+				}
+			}
 			ReadBool(a_root, "rainAccelerates", value.rainAccelerates, a_issues);
 
 			number = value.decayIntervalGameHours;
@@ -519,6 +535,8 @@ namespace slacs
 			if (ReadString(a_root, "swimCleaning", text, a_issues) && Find(a_root, "swimCleaning")) {
 				if (text == "LegacyImmediateClear") {
 					value.swimCleaning = SwimCleaningPolicy::LegacyImmediateClear;
+				} else if (text == "Disabled") {
+					value.swimCleaning = SwimCleaningPolicy::Disabled;
 				} else {
 					AddIssue(a_issues, "swimCleaning", SettingsIssueCode::InvalidEnum);
 				}
@@ -607,6 +625,15 @@ namespace slacs
 
 		if (!std::isfinite(a_value.decayIntervalGameHours) || a_value.decayIntervalGameHours <= 0.0) {
 			add("decayIntervalGameHours", SettingsIssueCode::OutOfRange);
+		}
+		for (const auto hours : a_value.regionDecayHours) {
+			if (!std::isfinite(hours) || (hours != 0.0 && (hours < 0.1 || hours > 24.0))) {
+				add("regionDecayHours", SettingsIssueCode::OutOfRange);
+				break;
+			}
+		}
+		if (a_value.swimCleaning != SwimCleaningPolicy::LegacyImmediateClear && a_value.swimCleaning != SwimCleaningPolicy::Disabled) {
+			add("swimCleaning", SettingsIssueCode::InvalidEnum);
 		}
 		if (a_value.maxLayersPerRegion != 5) {
 			add("maxLayersPerRegion", SettingsIssueCode::OutOfRange);
@@ -729,7 +756,14 @@ namespace slacs
 		file << "  \"decayIntervalGameHours\": " << a_value.decayIntervalGameHours << ",\n";
 		file << "  \"maxLayersPerRegion\": " << static_cast<std::uint32_t>(a_value.maxLayersPerRegion) << ",\n";
 		file << "  \"layerRemovalOrder\": \"LegacyLifo\",\n";
-		file << "  \"swimCleaning\": \"LegacyImmediateClear\",\n";
+		file << "  \"swimCleaning\": \"" << (a_value.swimCleaning == SwimCleaningPolicy::Disabled ? "Disabled" : "LegacyImmediateClear") << "\",\n";
+		file << "  \"gradualFade\": " << (a_value.gradualFade ? "true" : "false") << ",\n";
+		file << "  \"regionDecayHours\": [";
+		for (std::size_t i = 0; i < kRegionCount; ++i) {
+			if (i) file << ", ";
+			file << a_value.regionDecayHours[i];
+		}
+		file << "],\n";
 		file << "  \"timedClear\": \"" << (a_value.timedClear == TimedClearMode::Disabled ? "Disabled" : "Legacy120ActiveSeconds") << "\",\n";
 		file << "  \"timedClearSeconds\": " << a_value.timedClearSeconds << ",\n";
 		file << "  \"overlayOpacity\": " << a_value.overlayOpacity << ",\n";
@@ -768,15 +802,10 @@ namespace slacs
 		ec.clear();
 		std::filesystem::rename(temporary, a_path, ec);
 		if (ec) {
-			std::error_code fallbackEc;
-			std::filesystem::remove(a_path, fallbackEc);
-			std::filesystem::rename(temporary, a_path, fallbackEc);
-			if (fallbackEc) {
-				std::error_code removeEc;
-				std::filesystem::remove(temporary, removeEc);
-				result.status = SettingsSaveStatus::IoError;
-				return result;
-			}
+			std::error_code removeEc;
+			std::filesystem::remove(temporary, removeEc);
+			result.status = SettingsSaveStatus::IoError;
+			return result;
 		}
 		result.status = SettingsSaveStatus::Saved;
 		return result;

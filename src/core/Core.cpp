@@ -146,13 +146,6 @@ namespace slacs
 			return true;
 		}
 
-		bool HasLayers(const ActorState& a_actor) noexcept
-		{
-			return std::any_of(a_actor.regions.begin(), a_actor.regions.end(), [](const RegionState& a_region) {
-				return !a_region.layers.empty();
-			});
-		}
-
 		double TimedClearSeconds(const Settings& a_settings) noexcept
 		{
 			return std::isfinite(a_settings.timedClearSeconds) && a_settings.timedClearSeconds > 0.0 ?
@@ -162,14 +155,14 @@ namespace slacs
 
 		void ArmTimedClear(ActorState& a_actor, const GameTime& a_now, const Settings& a_settings)
 		{
-			if (a_settings.timedClear == TimedClearMode::Disabled) {
+			if (a_settings.timedClear == TimedClearMode::Disabled || !a_actor.hasLayers()) {
 				if (a_actor.timedClearAt) {
 					a_actor.timedClearAt.reset();
 					++a_actor.revision;
 				}
 				return;
 			}
-			if (HasLayers(a_actor) && !a_actor.timedClearAt) {
+			if (!a_actor.timedClearAt) {
 				a_actor.timedClearAt = a_now.activeSeconds + TimedClearSeconds(a_settings);
 				++a_actor.revision;
 			}
@@ -225,9 +218,9 @@ namespace slacs
 
 		void EmitDeadlines(ChangeSet& a_change, const ActorState& a_actor, const GameTime& a_now, const Settings& a_settings)
 		{
-			const auto interval = a_settings.decayIntervalGameHours;
-			const bool naturalUsable = a_settings.naturalDecay && std::isfinite(interval) && interval > 0.0;
 			for (const auto a_region : kRegions) {
+				const auto interval = a_settings.intervalFor(a_region);
+				const bool naturalUsable = a_settings.naturalDecay && std::isfinite(interval) && interval > 0.0;
 				const auto& region = a_actor.regions[RegionIndex(a_region)];
 				DeadlineIntent intent{};
 				intent.actor = a_actor.actor;
@@ -290,8 +283,7 @@ namespace slacs
 					++a_actor.revision;
 				}
 			} else if (a_settings.naturalDecay) {
-				const auto interval = a_settings.decayIntervalGameHours;
-				if (std::isfinite(interval) && interval > 0.0) {
+				{
 					double rainHours = 0.0;
 					// A sample only describes the interval ending at its
 					// timestamp. If the clock did not advance, this is a
@@ -308,6 +300,8 @@ namespace slacs
 							region.decayRemainderGameHours = 0.0;
 							continue;
 						}
+						const auto interval = a_settings.intervalFor(a_region);
+						if (!std::isfinite(interval) || interval <= 0.0) continue;
 						const auto total = std::max(0.0, region.decayRemainderGameHours) + elapsed + rainHours;
 						const auto stepsRaw = std::floor(total / interval + 1e-9);
 						if (std::isnan(stepsRaw)) {
@@ -345,7 +339,7 @@ namespace slacs
 				}
 			}
 
-			if (a_settings.timedClear == TimedClearMode::Disabled) {
+			if (a_settings.timedClear == TimedClearMode::Disabled || !a_actor.hasLayers()) {
 				if (a_actor.timedClearAt) {
 					a_actor.timedClearAt.reset();
 					++a_actor.revision;
@@ -491,6 +485,7 @@ namespace slacs
 				}
 				change.regions.push_back(MakeTarget(actor, a_region));
 			}
+			ArmTimedClear(actor, a_now, a_settings);
 			EmitDeadlines(change, actor, a_now, a_settings);
 			PushSpellTarget(change, actor, a_settings);
 			return change;

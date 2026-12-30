@@ -55,6 +55,16 @@ namespace
 		scenes.end(tid);
 		scenes.clear();
 		Expect(!scenes.complete(tid, 14, result(14), emit), "a session reset drops old queries");
+		scenes.start(tid, epoch);
+		scenes.trackAccepted(tid, 15);
+		scenes.trackAccepted(tid, 16);
+		Expect(scenes.complete(tid, 16, result(16), emit), "a later result waits for its predecessor");
+		Expect(!scenes.complete(tid, 16, result(16), emit), "a buffered result cannot be accepted twice");
+		scenes.complete(tid, 15, result(15), [&](const PPlusCompleted& completion) {
+			emit(completion);
+			scenes.clear();
+		});
+		Expect(dispatched == std::vector<RequestId>{ 10, 11, 13, 15 }, "reset during delivery drops the remaining results");
 	}
 }
 
@@ -80,6 +90,9 @@ int main()
 		"group pairs never inherit unrelated whole-stage tags");
 	Expect(!ResolvePPlusInteractions({}, vaginal, true, true).breast, "breast fallback requires a stage tag");
 	const auto fallback = ResolvePPlusInteractions(allTags, {}, false, true);
+	const auto unrelated = ResolvePPlusInteractions(allTags, {}, false, false);
+	Expect(!unrelated.vaginal && !unrelated.anal && !unrelated.oral && !unrelated.trib &&
+		!unrelated.hand && !unrelated.foot && !unrelated.breast, "no stage broadcast to an unverified group pair");
 	Expect(fallback.vaginal && fallback.anal && fallback.oral && fallback.trib && fallback.hand && fallback.foot && fallback.breast,
 		"missing directed data uses stage fallback");
 	for (std::int32_t type = -1; type <= 13; ++type) {

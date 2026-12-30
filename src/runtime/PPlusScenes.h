@@ -49,9 +49,11 @@ namespace slacs
 			if (found == queries_.end() || !found->second.outstanding.contains(a_sequence)) {
 				return false;
 			}
-			auto& order = found->second;
-			order.completed.emplace(a_sequence, a_completion);
-			while (!order.outstanding.empty()) {
+			if (!found->second.completed.try_emplace(a_sequence, a_completion).second) {
+				return false;
+			}
+			while (found != queries_.end()) {
+				auto& order = found->second;
 				auto ready = order.completed.find(*order.outstanding.begin());
 				if (ready == order.completed.end()) {
 					break;
@@ -59,10 +61,13 @@ namespace slacs
 				PPlusCompleted completion = std::move(ready->second);
 				order.completed.erase(ready);
 				order.outstanding.erase(order.outstanding.begin());
+				if (order.outstanding.empty()) {
+					queries_.erase(found);
+					a_emit(completion);
+					break;
+				}
 				a_emit(completion);
-			}
-			if (order.outstanding.empty()) {
-				queries_.erase(found);
+				found = queries_.find(a_tid);
 			}
 			return true;
 		}

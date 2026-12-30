@@ -32,6 +32,8 @@ namespace slacs
 			if (a_key == "decayIntervalGameHours") {
 				return "自然衰减间隔";
 			}
+			if (a_key == "regionDecayHours") return "分区域衰减间隔";
+			if (a_key == "gradualFade") return "渐进淡出";
 			if (a_key == "maxLayersPerRegion") {
 				return "每区域层数上限";
 			}

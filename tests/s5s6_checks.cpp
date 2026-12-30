@@ -1,4 +1,5 @@
 #include "config/Settings.h"
+#include "runtime/LayerFade.h"
 #include "core/Core.h"
 #include "runtime/Scheduler.h"
 
@@ -366,6 +367,35 @@ namespace
 		Expect(LayerIds(swimming, 200, Region::BodyAnal).empty(), "swimming clears all regions", __LINE__);
 	}
 
+	void CheckRegionalDecay()
+	{
+		using namespace slacs;
+		Settings settings;
+		settings.gradualFade = true;
+		settings.regionDecayHours[RegionIndex(Region::Face)] = 0.5;
+		settings.regionDecayHours[RegionIndex(Region::Feet)] = 2.0;
+		CoreState state;
+		const auto added = Add(state, 200, { Region::Face, Region::Hands, Region::Feet }, settings, {});
+		const auto face = FindDeadline(added, DeadlineKind::NaturalDecay, Region::Face);
+		const auto feet = FindDeadline(added, DeadlineKind::NaturalDecay, Region::Feet);
+		Expect(face && feet && face->due == 0.5 && feet->due == 2.0, "independent region deadlines", __LINE__);
+		Advance(state, 200, settings, { 0.25, 10.0 });
+		const auto& actor = state.actors.at(200);
+		const auto fade = LayerFade::calculate(actor, Region::Face, settings, 10.0);
+		Expect(fade.top == 0.5F && fade.all == 1.0F, "only next LIFO layer fades naturally", __LINE__);
+		Expect(LayerFade::calculate(actor, Region::Feet, settings, 108.0).all == 0.5F,
+			"timer fades all layers in last fifth", __LINE__);
+		settings.gradualFade = false;
+		Expect(LayerFade::calculate(actor, Region::Face, settings, 108.0) == LayerFade{}, "fade can be disabled", __LINE__);
+		settings.swimCleaning = SwimCleaningPolicy::Disabled;
+		EnvironmentSample sample{};
+		sample.actor = 200;
+		sample.swimming = true;
+		Advance(state, 200, settings, { 1.0, 30.0 }, sample);
+		Expect(LayerIds(state, 200, Region::Face).empty() && LayerIds(state, 200, Region::Hands).empty() &&
+			LayerIds(state, 200, Region::Feet).size() == 1, "disabled swim preserves slow region and global default applies", __LINE__);
+	}
+
 	void CheckTimedClear()
 	{
 		using namespace slacs;
@@ -400,9 +430,18 @@ namespace
 			CoreOp{ ClearRegions{ 200, { Region::BodyVaginal } } },
 			settings,
 			GameTime{ 0.0, 30.0 });
-		Expect(clearedByMenu.actors.at(200).timedClearAt.has_value(), "manual clear preserves timed clear", __LINE__);
+		Expect(!clearedByMenu.actors.at(200).timedClearAt, "last manual clear disarms timer", __LINE__);
 		const auto clearTimed = FindDeadline(clearChange, DeadlineKind::TimedClear);
-		Expect(clearTimed && std::abs(*clearTimed->due - 120.0) < 1e-9, "manual clear keeps original due", __LINE__);
+		Expect(clearTimed && clearTimed->action == DeadlineIntent::Action::Cancel, "manual clear cancels deadline", __LINE__);
+		Add(clearedByMenu, 200, { Region::Face, Region::Hands }, settings, GameTime{ 0.0, 40.0 });
+		(void)Core::apply(clearedByMenu, CoreOp{ ClearRegions{ 200, { Region::Hands } } },
+			settings, GameTime{ 0.0, 50.0 });
+		Expect(clearedByMenu.actors.at(200).timedClearAt == 160.0, "partial clear preserves original deadline", __LINE__);
+		Settings decay = settings;
+		decay.naturalDecay = true;
+		decay.decayIntervalGameHours = 1.0;
+		Advance(clearedByMenu, 200, decay, GameTime{ 2.0, 60.0 });
+		Expect(!clearedByMenu.actors.at(200).timedClearAt, "last natural decay disarms timer", __LINE__);
 
 		Settings disabled = settings;
 		disabled.timedClear = TimedClearMode::Disabled;
@@ -523,6 +562,7 @@ int main()
 	CheckDecay();
 	CheckRainAndSwim();
 	CheckTimedClear();
+	CheckRegionalDecay();
 	CheckSettleBeforeAddAndConfig();
 
 	if (g_failures != 0) {

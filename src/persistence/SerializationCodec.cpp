@@ -301,11 +301,17 @@ namespace slacs::serialization_codec
 		SaveSnapshot snapshot{};
 		snapshot.schemaVersion = kSchemaVersion;
 		snapshot.capturedAt = a_now;
-		snapshot.actors.reserve(std::min<std::size_t>(a_state.actors.size(), kMaxActors));
+		// A long session can contain many tracked actors with no layers left.
+		const auto active = std::count_if(a_state.actors.begin(), a_state.actors.end(), [](const auto& entry) {
+			return entry.second.formId != kInvalidFormId && entry.second.hasLayers();
+		});
+		if (active == 0) return snapshot;
+		snapshot.actors.reserve(std::min<std::size_t>(static_cast<std::size_t>(active), kMaxActors));
 
 		for (const auto& [actorId, state] : a_state.actors) {
 			(void)actorId;
-			if (state.formId == kInvalidFormId || snapshot.actors.size() >= kMaxActors) {
+			if (snapshot.actors.size() >= kMaxActors) break;
+			if (state.formId == kInvalidFormId || !state.hasLayers()) {
 				continue;
 			}
 
@@ -342,7 +348,7 @@ namespace slacs::serialization_codec
 					target.decayRemainderGameHours = 0.0;
 				}
 			}
-			if (!hasLayers && !state.timedClearAt) {
+			if (!hasLayers) {
 				continue;
 			}
 			if (state.timedClearAt) {

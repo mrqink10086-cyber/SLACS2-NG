@@ -1,4 +1,6 @@
 #include "persistence/SerializationCodec.h"
+#include "config/Settings.h"
+#include "core/Core.h"
 
 #include <cmath>
 #include <cstdint>
@@ -280,16 +282,22 @@ namespace
 
 		slacs::ActorState timerOnly{};
 		timerOnly.actor = 3;
-		timerOnly.formId = 0x200;
+		timerOnly.formId = 0x150;
 		timerOnly.lastSettledGameHours = 11.0;
 		timerOnly.timedClearAt = 150.0;
 		state.actors.emplace(3, timerOnly);
+		auto timed = timerOnly;
+		timed.actor = 6;
+		timed.formId = 0x200;
+		timed.regions[0].layers.push_back(Layer(1, 1, slacs::TextureVariant::Normal));
+		state.actors.emplace(6, timed);
 
 		slacs::ActorState hugeTimer{};
 		hugeTimer.actor = 5;
 		hugeTimer.formId = 0x400;
 		hugeTimer.lastSettledGameHours = 12.0;
 		hugeTimer.timedClearAt = 2.0e9;
+		hugeTimer.regions[0].layers.push_back(Layer(2, 1, slacs::TextureVariant::Normal));
 		state.actors.emplace(5, hugeTimer);
 
 		slacs::ActorState layered{};
@@ -310,7 +318,7 @@ namespace
 			"snapshot captures time", __LINE__);
 		Expect(snapshot.actors.size() == 3, "snapshot filters empty and invalid actors", __LINE__);
 		if (snapshot.actors.size() == 3) {
-			Expect(snapshot.actors[0].formId == 0x200, "timer-only actor retained", __LINE__);
+			Expect(snapshot.actors[0].formId == 0x200, "timer-only actor skipped, timed layer retained", __LINE__);
 			Expect(snapshot.actors[0].timedClearRemainingSeconds &&
 					 *snapshot.actors[0].timedClearRemainingSeconds == 120.0,
 				"timer converted to remaining seconds", __LINE__);
@@ -325,6 +333,34 @@ namespace
 			Expect(snapshot.actors[2].timedClearRemainingSeconds &&
 					 *snapshot.actors[2].timedClearRemainingSeconds == 1.0e9,
 				"huge timer clamped on snapshot", __LINE__);
+		}
+	}
+
+	void CheckRepeatedClearAndSave()
+	{
+		using namespace slacs;
+		CoreState state{};
+		const Settings settings{};
+		for (unsigned cycle = 0; cycle < 32; ++cycle) {
+			const GameTime now{ 0.0, static_cast<double>(cycle) };
+			AddLayers add{};
+			add.source = 1;
+			for (ActorId id = 2; id < 514; ++id) {
+				add.targets.push_back({ id, { Region::Face, Region::Hands }, TextureVariant::Normal });
+			}
+			(void)Core::apply(state, CoreOp{ std::move(add) }, settings, now);
+			for (auto& [id, actor] : state.actors) actor.formId = static_cast<FormId>(id);
+			const auto snapshot = serialization_codec::makeSnapshot(state, now);
+			const auto bytes = EncodeOrFail(snapshot);
+			const auto decoded = serialization_codec::decode(bytes.data(), bytes.size(),
+				[](FormId oldId, FormId& newId) { newId = oldId; return true; });
+			Expect(decoded.status == LoadStatus::Loaded && decoded.actors.size() == 512,
+				"all active actors round-trip", __LINE__);
+			for (ActorId id = 2; id < 514; ++id) {
+				(void)Core::apply(state, CoreOp{ ClearRegions{ id, { Region::Face, Region::Hands } } }, settings, now);
+			}
+			const auto empty = serialization_codec::makeSnapshot(state, now);
+			Expect(empty.actors.empty() && empty.actors.capacity() == 0, "empty snapshot allocates no actor storage", __LINE__);
 		}
 	}
 
@@ -372,6 +408,7 @@ int main()
 	CheckZeroFormAndInvalidDecode();
 	CheckEncodeValidation();
 	CheckMakeSnapshot();
+	CheckRepeatedClearAndSave();
 	CheckSnapshotLayerFilteringAndOrder();
 
 	if (g_failures != 0) {

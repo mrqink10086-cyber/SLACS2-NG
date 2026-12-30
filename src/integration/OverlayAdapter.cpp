@@ -1072,7 +1072,7 @@ namespace slacs
 			}
 		}
 
-		const float opacity = std::clamp(a_settings.overlayOpacity, 0.0F, 1.0F);
+		const float opacity = std::clamp(a_settings.overlayOpacity * a_layer.opacityScale, 0.0F, 1.0F);
 		if (!a_snapshot.alphaRead) {
 			FloatReader liveAlpha;
 			a_snapshot.hasAlpha = overrideApi->GetNodeOverride(a_reference, a_female, node, kShaderAlphaKey, kAlphaIndex, liveAlpha) && liveAlpha.present;
@@ -1108,6 +1108,8 @@ namespace slacs
 			signature += std::to_string(assignment.layer->textureIndex);
 			signature += ':';
 			signature += std::to_string(static_cast<int>(assignment.layer->variant));
+			signature += ':';
+			signature += std::to_string(assignment.layer->opacityScale);
 		}
 		return signature;
 	}

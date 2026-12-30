@@ -46,6 +46,12 @@ namespace
 		slacs::Settings custom{};
 		custom.overlayOpacity = 0.42F;
 		custom.megaCumForAll = true;
+		custom.gradualFade = true;
+		custom.swimCleaning = slacs::SwimCleaningPolicy::Disabled;
+		custom.regionDecayHours = { 0.0, 0.1, 0.2, 1.0, 6.0, 12.0, 24.0 };
+		auto outOfRange = custom;
+		outOfRange.regionDecayHours[6] = 25.0;
+		Check(!slacs::Settings::validate(outOfRange).valid, "regional interval outside range rejected");
 		custom.timedClear = slacs::TimedClearMode::Disabled;
 		custom.enabledSourceClasses = { true, false, true, false, false, true };
 
@@ -78,6 +84,17 @@ namespace
 		const auto rejected = slacs::Settings::save(path, invalid);
 		Check(rejected.status == slacs::SettingsSaveStatus::Invalid, "invalid opacity is rejected before writing");
 		Check(!rejected.issues.empty(), "invalid save reports an issue");
+
+		const auto blocked = std::filesystem::path("slacs2ng_s8_directory.json");
+		if (std::filesystem::create_directory(blocked)) {
+			const auto failed = slacs::Settings::save(blocked, custom);
+			Check(failed.status == slacs::SettingsSaveStatus::IoError, "rename failure reported");
+			Check(std::filesystem::is_directory(blocked), "failed replacement preserves destination");
+			Check(!std::filesystem::exists(blocked.string() + ".tmp"), "failed replacement cleans temporary file");
+			std::filesystem::remove(blocked);
+		} else {
+			Check(false, "test destination already exists");
+		}
 
 		std::filesystem::remove(path);
 		std::filesystem::remove(bomPath);

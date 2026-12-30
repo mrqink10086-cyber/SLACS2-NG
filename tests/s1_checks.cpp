@@ -231,6 +231,19 @@ namespace
 	{
 		int wakes = 0;
 		slacs::Ingress ingress(2, [&wakes] { ++wakes; });
+		slacs::Ingress notifications(2, [] {});
+		notifications.setOpen(true);
+		for (int i = 0; i < 100; ++i) {
+			Check(notifications.post(slacs::Actor3DChanged{ 100, 7 }).status == slacs::IngressStatus::Accepted,
+				"identical rebuild notices coalesce without overflow");
+		}
+		Check(notifications.size() == 1, "one pending rebuild for one actor");
+		notifications.post(slacs::Actor3DChanged{ 100, 8 });
+		Check(notifications.size() == 2, "different sessions keep separate notifications");
+		notifications.clear();
+		notifications.post(slacs::EquipmentChanged{ 100, 8 });
+		notifications.post(slacs::EquipmentChanged{ 101, 8 });
+		Check(notifications.size() == 2, "different actors keep separate notifications");
 
 		auto closed = ingress.postOrgasm(0x1234, 7, 42);
 		Check(closed.status == slacs::IngressStatus::SessionClosed, "closed ingress rejects orgasm");

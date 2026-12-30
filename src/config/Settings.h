@@ -18,6 +18,7 @@ namespace slacs
 	enum class SwimCleaningPolicy : std::uint8_t
 	{
 		LegacyImmediateClear,
+		Disabled,
 	};
 
 	enum class TimedClearMode : std::uint8_t
@@ -78,6 +79,14 @@ namespace slacs
 		bool naturalDecay{ true };
 		bool rainAccelerates{ true };
 		double decayIntervalGameHours{ 1.0 };
+		std::array<double, kRegionCount> regionDecayHours{};
+		bool gradualFade{};
+
+		[[nodiscard]] double intervalFor(Region region) const noexcept
+		{
+			const auto hours = regionDecayHours[RegionIndex(region)];
+			return hours > 0.0 ? hours : decayIntervalGameHours;
+		}
 		std::uint8_t maxLayersPerRegion{ 5 };
 		LayerRemovalOrder layerRemovalOrder{ LayerRemovalOrder::LegacyLifo };
 		SwimCleaningPolicy swimCleaning{ SwimCleaningPolicy::LegacyImmediateClear };

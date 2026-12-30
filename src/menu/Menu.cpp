@@ -314,19 +314,18 @@ namespace slacs
 					const char* label;
 					std::size_t index;
 				};
-				constexpr std::array<SourceRow, 6> rows{ {
+				constexpr std::array<SourceRow, 5> rows{ {
 					{ "男性", 0 },
 					{ "女性", 1 },
 					{ "扶他", 2 },
 					{ "生物（雄性）", 3 },
 					{ "生物（雌性）", 4 },
-					{ "未知来源", 5 },
 				} };
 				for (const auto& row : rows) {
 					auto& enabled = state.draft.enabledSourceClasses[row.index];
 					api().checkbox(row.label, &enabled);
 				}
-				TextDisabled("生物来源默认关闭；只有 P+ 明确返回对应性别类别时才会使用。");
+				TextDisabled("生物来源默认启用雄性、关闭雌性。未知来源不参与自动加层。");
 			}
 
 			if (api().collapsingHeader("高级：RaceMenu 覆盖槽位", 0)) {
@@ -355,16 +354,31 @@ namespace slacs
 			if (api().sliderFloat("每层衰减间隔（游戏小时）", &interval, 0.1F, 24.0F, "%.1f 小时", 0)) {
 				state.draft.decayIntervalGameHours = static_cast<double>(interval);
 			}
+			if (api().collapsingHeader("分区域衰减间隔", 0)) {
+				TextDisabled("0 表示沿用全局间隔，单位为游戏小时。");
+				for (const auto id : kRegions) {
+					auto& value = state.draft.regionDecayHours[RegionIndex(id)];
+					const auto label = std::string(RegionLabel(id)) + "##decay";
+					api().setNextItemWidth(260.0F);
+					float hours = static_cast<float>(value);
+					if (api().sliderFloat(label.c_str(), &hours, 0.0F, 24.0F, "%.1f 小时", 0)) {
+						value = static_cast<int>(hours * 10.0F + 0.5F) / 10.0;
+					}
+				}
+				if (api().button("全部沿用全局间隔", {})) state.draft.regionDecayHours.fill(0.0);
+			}
+			api().checkbox("渐进淡出", &state.draft.gradualFade);
+			TextDisabled("自然衰减时顶层逐渐淡出。定时清洗前最后 20% 的时间内，所有层一起淡出。");
 			api().checkbox("室外持续降雨时加速衰减", &state.draft.rainAccelerates);
 			TextDisabled("雨水只累计真实观测到的室外连续降雨时长；进入室内、雨停或读档会中断累计。");
 
 			api().separator();
 			const bool timedEnabled = state.draft.timedClear == TimedClearMode::Legacy120ActiveSeconds;
-			if (api().beginCombo("定时清洗", timedEnabled ? "120 秒（游戏内主动时间）" : "禁用", 0)) {
+			if (api().beginCombo("定时清洗", timedEnabled ? "启用（游戏内主动时间）" : "禁用", 0)) {
 				if (api().selectable("禁用", !timedEnabled, 0, {})) {
 					state.draft.timedClear = TimedClearMode::Disabled;
 				}
-				if (api().selectable("120 秒（游戏内主动时间）", timedEnabled, 0, {})) {
+				if (api().selectable("启用（游戏内主动时间）", timedEnabled, 0, {})) {
 					state.draft.timedClear = TimedClearMode::Legacy120ActiveSeconds;
 					if (state.draft.timedClearSeconds <= 0.0) {
 						state.draft.timedClearSeconds = 120.0;
@@ -383,11 +397,22 @@ namespace slacs
 			TextDisabled("定时清洗只累计游戏内主动时间：暂停、菜单和加载界面不计时；成功添加新层后重新计时。");
 
 			api().separator();
-			Text("游泳清洗");
-			TextDisabled("沿用 0.7 行为：检测到角色进入游泳状态时立即清除全部区域覆盖，不保留残余层。");
+			bool swimming = state.draft.swimCleaning == SwimCleaningPolicy::LegacyImmediateClear;
+			api().checkbox("游泳时立即清除全部区域", &swimming);
+			state.draft.swimCleaning = swimming ? SwimCleaningPolicy::LegacyImmediateClear : SwimCleaningPolicy::Disabled;
 			Text("层移除顺序");
 			TextDisabled("沿用 0.7 行为：后添加的层先移除（LIFO）；设置变更裁剪时也先裁剪最新层。");
 
+		}
+
+		void RenderPerformance(const MenuSnapshot& s)
+		{
+			Text("活跃角色 " + std::to_string(s.activeCount) + " / 已跟踪 " + std::to_string(s.trackedCount));
+			Text("待处理命令 " + std::to_string(s.queueDepth) + "    覆盖层 " + std::to_string(s.pendingVisuals) +
+				"    装备效果 " + std::to_string(s.pendingEffects));
+			Text("本次会话覆盖层提交 " + std::to_string(s.overlaySubmits) + "    合并 " + std::to_string(s.mergedVisuals));
+			Text("调度耗时（微秒）  平均 " + std::to_string(s.averagePumpUs) + "    峰值 " + std::to_string(s.peakPumpUs));
+			Text("显示刷新（微秒）  最近 " + std::to_string(s.lastVisualUs) + "    峰值 " + std::to_string(s.peakVisualUs));
 		}
 
 		const TrackedActorRow* FindActor(const MenuSnapshot& a_snapshot, ActorId a_actor)
@@ -584,6 +609,7 @@ namespace slacs
 				if (api().collapsingHeader("衰减与清洗", 1 << 5)) RenderDecay();
 				RenderSettingsActions(snapshot);
 				if (api().collapsingHeader("角色管理与运行状态", 0)) RenderMaintenance(snapshot);
+				if (api().collapsingHeader("性能统计", 0)) RenderPerformance(snapshot);
 			} catch (const std::exception& e) {
 				logs::error("Menu render failed: {}", e.what());
 			} catch (...) {

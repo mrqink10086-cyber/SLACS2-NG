@@ -3,7 +3,7 @@ includes("lib/commonlibsse-ng")
 
 -- set project constants
 set_project("SLACS2 NG")
-set_version("1.0.8")
+set_version("1.0.9")
 set_license("GPL-3.0")
 set_languages("c++23")
 set_encodings("utf-8")
@@ -92,7 +92,7 @@ target("slacs_s5_persistence_checks")
     set_default(false)
     set_languages("c++23")
     set_warnings("allextra")
-    add_files("tests/s5_persistence_checks.cpp", "src/persistence/SerializationCodec.cpp")
+    add_files("tests/s5_persistence_checks.cpp", "src/persistence/SerializationCodec.cpp", "src/core/Core.cpp", "src/config/Settings.cpp")
     add_includedirs("src")
 
 target("slacs_overlay_checks")

@@ -13,6 +13,7 @@
 #include "runtime/BackgroundPump.h"
 #include "runtime/Environment.h"
 #include "runtime/Ingress.h"
+#include "runtime/LayerFade.h"
 #include "runtime/PPlusScenes.h"
 #include "runtime/Scheduler.h"
 #include "runtime/RoundRobin.h"
@@ -146,11 +147,18 @@ namespace slacs
 		DeadlineId nextDeadlineId_{ 1 };
 		SessionEpoch stagingEpoch_{};
 		PPlusScenes pplusScenes_;
-		std::map<std::uint64_t, RegionTarget> dirtyVisuals_;
+		struct PendingVisual
+		{
+			ActorId actor;
+			Region region;
+			Revision revision;
+		};
+		std::map<std::uint64_t, PendingVisual> dirtyVisuals_;
 		std::map<ActorId, SpellTarget> dirtyEffects_;
 		RetrySchedule<std::uint64_t> dirtyVisualRetries_;
 		RetrySchedule<ActorId> dirtyEffectRetries_;
 		std::map<ActorId, bool> visual3DReady_;
+		std::map<ActorId, std::array<LayerFade, kRegionCount>> activeActors_;
 		RoundRobin<std::uint64_t> visualCursor_;
 		RoundRobin<ActorId> effectCursor_;
 		RoundRobin<ActorId> actor3DCursor_;
@@ -182,6 +190,9 @@ namespace slacs
 		std::uint64_t perfPumpMicrosMax_{};
 		std::uint64_t perfEnvironmentSamples_{};
 		std::uint64_t perfOverlaySubmits_{};
+		std::uint64_t mergedVisuals_{};
+		std::uint64_t lastVisualUs_{};
+		std::uint64_t peakVisualUs_{};
 		std::uint64_t perfOverlaySlots_{};
 		std::uint64_t perfMaxQueueDepth_{};
 		std::uint64_t perfRequestCount_{};

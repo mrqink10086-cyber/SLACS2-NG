@@ -466,6 +466,9 @@ namespace slacs
 		dirtyVisualRetries_.clear();
 		dirtyEffectRetries_.clear();
 		visual3DReady_.clear();
+		activeActors_.clear();
+		mergedVisuals_ = 0;
+		lastVisualUs_ = peakVisualUs_ = 0;
 		visualCursor_.reset();
 		effectCursor_.reset();
 		actor3DCursor_.reset();
@@ -525,6 +528,10 @@ namespace slacs
 		dirtyEffects_.erase(*actorId);
 		dirtyEffectRetries_.clear(*actorId);
 		visual3DReady_.erase(*actorId);
+		activeActors_.erase(*actorId);
+		for (const auto region : kRegions) {
+			capacityNoticeAt_.erase((*actorId << 3) | RegionIndex(region));
+		}
 		for (auto it = dirtyVisuals_.begin(); it != dirtyVisuals_.end();) {
 			if (static_cast<ActorId>(it->first >> 3) == *actorId) {
 				dirtyVisualRetries_.clear(it->first);
@@ -887,16 +894,14 @@ namespace slacs
 			processDueWork(a_now, started, a_budget, report);
 		}
 
-		if (!report.deferred) {
-			publishSaveSnapshot();
-			processDirtyVisuals(report, 64);
-		} else {
-			constexpr auto kEffectReserve = std::chrono::milliseconds{ 2 };
-			const auto elapsed = std::chrono::steady_clock::now() - started;
-			if (a_budget.maxWallTime.count() == 0 || elapsed + kEffectReserve <= a_budget.maxWallTime) {
-				processDirtyEffects(report, 8);
-			}
-		}
+		// Commands already applied must be visible to saves even when work remains.
+		publishSaveSnapshot();
+		// Keep a bounded visual pass even under sustained ingress.
+		const auto visualStart = std::chrono::steady_clock::now();
+		processDirtyVisuals(report, report.deferred ? 8 : 64);
+		lastVisualUs_ = static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::microseconds>(
+			std::chrono::steady_clock::now() - visualStart).count());
+		peakVisualUs_ = std::max(peakVisualUs_, lastVisualUs_);
 
 		perfMaxQueueDepth_ = std::max<std::uint64_t>(perfMaxQueueDepth_, ingress_.size());
 		appendMenuDiagnostics(report);
@@ -1026,14 +1031,14 @@ namespace slacs
 		}
 
 		if (environmentScanRemaining_ == 0) {
-			environmentScanRemaining_ = visual3DReady_.size();
+			environmentScanRemaining_ = activeActors_.size();
 		}
 		const auto started = std::chrono::steady_clock::now();
 		std::size_t processed = 0;
 		while (environmentScanRemaining_ > 0 && processed < 64 &&
 			std::chrono::steady_clock::now() - started < std::chrono::milliseconds{ 2 }) {
-			const auto next = environmentCursor_.next(visual3DReady_);
-			if (next == visual3DReady_.end()) {
+			const auto next = environmentCursor_.next(activeActors_);
+			if (next == activeActors_.end()) {
 				environmentScanRemaining_ = 0;
 				break;
 			}
@@ -1109,20 +1114,20 @@ namespace slacs
 	{
 		(void)a_report;
 		for (const auto& intent : a_change.deadlines) {
-			const auto id = stableDeadlineId(intent.actor, intent.kind, intent.region);
-			if (intent.action == DeadlineIntent::Action::Cancel) {
-				scheduler_.cancel(id);
-				continue;
-			}
-			if (!intent.due || !std::isfinite(*intent.due)) {
-				scheduler_.cancel(id);
-				logs::warn("Deadline intent without valid due actor={} kind={}",
-					intent.actor,
-					static_cast<int>(intent.kind));
+			if (intent.action == DeadlineIntent::Action::Cancel || !intent.due || !std::isfinite(*intent.due)) {
+				const auto found = deadlineIds_.find(std::make_tuple(intent.actor, intent.kind, intent.region));
+				if (found != deadlineIds_.end()) {
+					scheduler_.cancel(found->second);
+					deadlineIds_.erase(found);
+				}
+				if (intent.action != DeadlineIntent::Action::Cancel) {
+					logs::warn("Deadline intent without valid due actor={} kind={}",
+						intent.actor, static_cast<int>(intent.kind));
+				}
 				continue;
 			}
 			Deadline deadline{};
-			deadline.id = id;
+			deadline.id = stableDeadlineId(intent.actor, intent.kind, intent.region);
 			deadline.actor = intent.actor;
 			deadline.kind = intent.kind;
 			deadline.clock = intent.clock;
@@ -1472,63 +1477,28 @@ namespace slacs
 			a_report.diagnostics.push_back(runtime);
 		}
 
+		// Every settlement emits one timed intent, even when only fade progress changed.
+		for (const auto& intent : a_change.deadlines) {
+			if (intent.kind != DeadlineKind::TimedClear) continue;
+			const auto found = coreState_.actors.find(intent.actor);
+			if (found == coreState_.actors.end() || !found->second.hasLayers()) {
+				activeActors_.erase(intent.actor);
+				environment_.invalidate(intent.actor);
+				continue;
+			}
+			auto& fades = activeActors_[intent.actor];
+			for (const auto id : kRegions) {
+				auto& previous = fades[RegionIndex(id)];
+				const auto fade = LayerFade::calculate(found->second, id, settings_, activeClock_.seconds());
+				if (fade == previous) continue;
+				previous = fade;
+				if (!found->second.regions[RegionIndex(id)].layers.empty()) {
+					enqueueCurrentTarget(intent.actor, id, false);
+				}
+			}
+		}
 		for (const auto& target : a_change.regions) {
-			const auto key = (target.actor << 3) | static_cast<std::uint64_t>(RegionIndex(target.region));
-			const auto queued = dirtyVisuals_.find(key);
-			const auto retryNow = std::chrono::steady_clock::now();
-			if (queued != dirtyVisuals_.end() && queued->second.revision == target.revision &&
-				!dirtyVisualRetries_.ready(key, retryNow)) {
-				continue;
-			}
-			if (queued == dirtyVisuals_.end() || queued->second.revision != target.revision) {
-				dirtyVisualRetries_.clear(key);
-			}
-			const auto lease = actorRegistry_.resolve(target.actor, ResolveNeed::ActorWith3D);
-			if (!lease) {
-				dirtyVisuals_[key] = target;
-				scheduleOverlayRetry(target.actor, target.region);
-				continue;
-			}
-
-			const auto result = overlay_.reconcile(*lease, target, settings_);
-			++perfOverlaySubmits_;
-			perfOverlaySlots_ += result.slotsApplied;
-			reportOverlayFailure(result, target.layers.size(), a_report);
-			if (result.status == OverlayStatus::Applied || result.status == OverlayStatus::NoChange ||
-				result.status == OverlayStatus::StaleRevision) {
-				dirtyVisuals_.erase(key);
-				cancelOverlayRetry(target.actor, target.region);
-				continue;
-			}
-			if (result.status == OverlayStatus::DeferredNo3D ||
-				result.status == OverlayStatus::NoOwnedCapacity ||
-				result.status == OverlayStatus::ApiUnavailable) {
-				dirtyVisuals_[key] = target;
-				scheduleOverlayRetry(target.actor, target.region);
-				continue;
-			}
-			if (result.error == OverlayErrorCode::MissingTexture) {
-				dirtyVisuals_[key] = target;
-				scheduleOverlayRetry(target.actor, target.region);
-				continue;
-			}
-			if (result.status != OverlayStatus::Applied && result.status != OverlayStatus::NoChange) {
-				dirtyVisuals_[key] = target;
-				scheduleOverlayRetry(target.actor, target.region);
-				RuntimeDiagnostic runtime{};
-				runtime.module = RuntimeModule::Overlay;
-				runtime.code = result.status == OverlayStatus::StaleRevision ?
-					RuntimeDiagnosticCode::StaleRevision :
-					RuntimeDiagnosticCode::AdapterFailure;
-				runtime.epoch = epoch();
-				runtime.actor = target.actor;
-				a_report.diagnostics.push_back(runtime);
-				logs::warn("Overlay reconcile failed actor={} region={} status={} error={}",
-					target.actor,
-					static_cast<int>(target.region),
-					static_cast<int>(result.status),
-					static_cast<int>(result.error));
-			}
+			enqueueCurrentTarget(target.actor, target.region, false);
 		}
 
 		if (effectsReady_) {
@@ -1542,8 +1512,12 @@ namespace slacs
 
 	void Runtime::reportOverlayFailure(const OverlayResult& a_result, std::size_t a_requested, PumpReport& a_report)
 	{
-		if (a_result.status != OverlayStatus::NoOwnedCapacity && a_result.error != OverlayErrorCode::MissingTexture) return;
 		const auto key = (a_result.actor << 3) | static_cast<std::uint64_t>(RegionIndex(a_result.region));
+		if (a_result.status == OverlayStatus::Applied || a_result.status == OverlayStatus::NoChange) {
+			capacityNoticeAt_.erase(key);
+			return;
+		}
+		if (a_result.status != OverlayStatus::NoOwnedCapacity && a_result.error != OverlayErrorCode::MissingTexture) return;
 		const auto now = std::chrono::steady_clock::now();
 		const auto code = a_result.error == OverlayErrorCode::MissingTexture ?
 			RuntimeDiagnosticCode::TextureUnavailable : RuntimeDiagnosticCode::CapacityUnavailable;
@@ -1576,14 +1550,14 @@ namespace slacs
 		// the actor has 3D. Watch for the first 3D frame and replay all current
 		// logical region targets (including clearing stale slots).
 		const auto scanStarted = std::chrono::steady_clock::now();
-		const auto scanCount = std::min<std::size_t>(visual3DReady_.size(), 64);
+		const auto scanCount = std::min<std::size_t>(activeActors_.size(), a_maxTargets);
 		for (std::size_t i = 0; i < scanCount &&
 			std::chrono::steady_clock::now() - scanStarted < std::chrono::milliseconds{ 1 }; ++i) {
-			auto next = actor3DCursor_.next(visual3DReady_);
+			auto next = actor3DCursor_.next(activeActors_);
 			const auto actor = next->first;
 			const auto lease = actorRegistry_.resolve(actor, ResolveNeed::ActorWith3D);
 			if (!lease) {
-				next->second = false;
+				visual3DReady_[actor] = false;
 				continue;
 			}
 			markActor3DReady(actor);
@@ -1602,11 +1576,15 @@ namespace slacs
 			}
 			++examined;
 			const auto next = visualCursor_.next(dirtyVisuals_);
-			const auto& [key, target] = *next;
+			const auto& [key, request] = *next;
 			if (!dirtyVisualRetries_.ready(key, now)) {
 				continue;
 			}
 			++attempted;
+			RegionTarget target{};
+			target.actor = request.actor;
+			target.region = request.region;
+			target.revision = request.revision;
 			const auto actor = coreState_.actors.find(target.actor);
 			if (actor == coreState_.actors.end() ||
 				actor->second.regions[RegionIndex(target.region)].revision != target.revision) {
@@ -1619,6 +1597,16 @@ namespace slacs
 				scheduleOverlayRetry(target.actor, target.region);
 				continue;
 			}
+			// Materialize once after coalescing, and only when the actor has 3D.
+			const auto index = RegionIndex(target.region);
+			const auto& layers = actor->second.regions[index].layers;
+			const auto active = activeActors_.find(target.actor);
+			const auto fade = active == activeActors_.end() ? LayerFade{} : active->second[index];
+			target.layers.reserve(layers.size());
+			for (const auto& layer : layers) {
+				target.layers.push_back(LayerVisual{ layer.id, layer.textureIndex, layer.variant, fade.all });
+			}
+			if (!target.layers.empty()) target.layers.back().opacityScale = fade.top;
 			const auto result = overlay_.reconcile(*lease, target, settings_);
 			++perfOverlaySubmits_;
 			perfOverlaySlots_ += result.slotsApplied;
@@ -1638,7 +1626,7 @@ namespace slacs
 			a_report.deferred = true;
 		}
 
-		processDirtyEffects(a_report, 64);
+		processDirtyEffects(a_report, a_maxTargets);
 	}
 
 	void Runtime::processDirtyEffects(PumpReport& a_report, std::size_t a_maxTargets)
@@ -1710,20 +1698,14 @@ namespace slacs
 			return;
 		}
 		const auto& region = found->second.regions[RegionIndex(a_region)];
-		RegionTarget target{};
-		target.actor = a_actor;
-		target.region = a_region;
-		target.revision = region.revision;
-		target.layers.reserve(region.layers.size());
-		for (const auto& layer : region.layers) {
-			target.layers.push_back(LayerVisual{ layer.id, layer.textureIndex, layer.variant });
-		}
+		const PendingVisual target{ a_actor, a_region, region.revision };
 		const auto key = (a_actor << 3) | static_cast<std::uint64_t>(RegionIndex(a_region));
 		const auto queued = dirtyVisuals_.find(key);
 		if (a_resetRetry || queued == dirtyVisuals_.end() || queued->second.revision != target.revision) {
 			dirtyVisualRetries_.clear(key);
 		}
-		dirtyVisuals_[key] = std::move(target);
+		if (queued != dirtyVisuals_.end()) ++mergedVisuals_;
+		dirtyVisuals_.insert_or_assign(key, target);
 	}
 
 	void Runtime::invalidateActorVisuals(ActorId a_actor, VisualInvalidation a_reason, bool a_resetRetry)
@@ -1807,10 +1789,23 @@ namespace slacs
 						// Settle every actor with the settings that were in force when
 						// the elapsed hours were accumulated, then replace and rebuild.
 						settleAllWithOldSettings(now, a_report);
+						const bool redraw = settings_.overlaysEnabled != action.settings.overlaysEnabled ||
+							settings_.overlayOpacity != action.settings.overlayOpacity ||
+							settings_.maxLayersPerRegion != action.settings.maxLayersPerRegion;
+						const bool effects = settings_.effectsEnabled != action.settings.effectsEnabled ||
+							settings_.spellLevel1Threshold != action.settings.spellLevel1Threshold ||
+							settings_.spellLevel2Threshold != action.settings.spellLevel2Threshold ||
+							settings_.maxLayersPerRegion != action.settings.maxLayersPerRegion;
 						settings_ = action.settings;
-						dirtyVisualRetries_.clear();
-						dirtyEffectRetries_.clear();
-						const auto change = Core::apply(coreState_, CoreOp{ SettingsChanged{} }, settings_, now);
+						auto change = Core::apply(coreState_, CoreOp{ SettingsChanged{} }, settings_, now);
+						if (redraw) {
+							dirtyVisualRetries_.clear();
+							std::erase_if(change.regions, [](const auto& target) { return target.layers.empty(); });
+						} else {
+							change.regions.clear();
+						}
+						if (effects) dirtyEffectRetries_.clear();
+						else change.spells.clear();
 						applyChangeSet(change, a_report);
 					}
 
@@ -2040,6 +2035,17 @@ namespace slacs
 	void Runtime::publishMenuSnapshot()
 	{
 		MenuSnapshot snapshot{};
+		snapshot.activeCount = activeActors_.size();
+		snapshot.trackedCount = coreState_.actors.size();
+		snapshot.queueDepth = ingress_.size();
+		snapshot.pendingVisuals = dirtyVisuals_.size();
+		snapshot.pendingEffects = dirtyEffects_.size();
+		snapshot.mergedVisuals = mergedVisuals_;
+		snapshot.overlaySubmits = perfOverlaySubmits_;
+		snapshot.averagePumpUs = perfPumpCount_ ? perfPumpMicrosTotal_ / perfPumpCount_ : 0;
+		snapshot.peakPumpUs = perfPumpMicrosMax_;
+		snapshot.lastVisualUs = lastVisualUs_;
+		snapshot.peakVisualUs = peakVisualUs_;
 		snapshot.epoch = epoch();
 		snapshot.revision = ++menuRevision_;
 		snapshot.sessionReady = sessionReady_.load(std::memory_order_acquire);

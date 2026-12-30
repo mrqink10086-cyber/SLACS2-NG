@@ -7,13 +7,14 @@ SLACS2 NG 是 SLACS 2 的原生 C++ 重写：把原来由 Papyrus、StorageUtil�
 - 菜单改用 SKSE Menu Framework，单一入口、同页分组的全中文界面。
 - 面向新档设计，存档格式为版本化 co-save；全局配置在 `Data/SKSE/Plugins/SLACS2NG.json`。
 
-当前程序版本 **1.0.8**，纹理包独立版本 **1.0**，**已有游戏实测反馈**：NPC 菜单测试加层与外观显示可用；脸部五层的视觉叠加异常正在调查。装备视觉由 C++ 直接播放 EFSH，使用现有 0–26 组合索引，迁移时清除旧版效果法术。纹理包补齐之前遗漏的 26 张装备效果贴图，并按 ESP 的 EFSH 记录验证资源引用。实测范围见 [游戏测试记录](docs/GAME-TEST-2026-11-11.zh-CN.md)。
+当前程序版本 **1.0.9**，纹理包独立版本 **1.0**，**已有游戏实测反馈**：NPC 菜单测试加层与外观显示可用；脸部五层的视觉叠加异常正在调查。装备视觉由 C++ 直接播放 EFSH，使用现有 0–26 组合索引，迁移时清除旧版效果法术。纹理包补齐之前遗漏的 26 张装备效果贴图，并按 ESP 的 EFSH 记录验证资源引用。实测范围见 [游戏测试记录](docs/GAME-TEST-2026-11-11.zh-CN.md)。
 
 ## 功能
 
 - **七区域、五层**：Face、BodyVaginal、BodyAnal、BodyBreast、BodyLegs、Hands、Feet，每区默认五层，LIFO 移除。
 - **唯一自动加层入口**：P+ 的 `SexlabOrgasmSeparate`，经 `SLACS_Main` 薄桥把 `(sourceActor, tid)` 交给 native；`HookAnimationStart/End` 只维护过程上下文。
-- **衰减与清洗**：自然衰减补算睡眠、等待、快速旅行经过的游戏时间；雨水只累计已观测到的室外降雨；游泳立即清洗；120 活动秒整体清洗（暂停/菜单冻结期间不累计）。
+- **衰减与清洗**：自然衰减支持七区域独立间隔，补算睡眠、等待、快速旅行经过的游戏时间。可选渐进淡出。雨水加速、游泳立即清洗和定时清洗可分别开关。定时清洗默认 120 活动秒，暂停和菜单冻结期间不累计。最后一层消失时取消计时，空角色不写入存档。
+- **性能统计**：环境和 3D 扫描只轮询仍有层的角色。命令按顺序生效，每轮调度按角色和区域合并待显示状态，清理请求保留到实际处理。菜单显示活跃人数、队列深度、合并次数和刷新耗时。
 - **26 个效果组合**：口腔、阴道和肛门各有 0/1/2 级，组合索引为 `anal*9 + vaginal*3 + oral`，0 表示关闭。C++ 从 ESP 解析 EFSH，直接播放并核验实例；不通过添加法术维持视觉。
 - **RaceMenu 覆盖层**：通过 `skee64` 接口读取实际加载的 INI 容量，自动分配空槽与本插件已有槽，保留其他模组占用；槽位不足时保留逻辑层并限频重试。
 - **中文设置菜单**：打开“体液覆盖/设置”，在同页展开覆盖层、衰减清洗及角色管理分组，统一应用或保存。配置跨存档共用；菜单只读运行时快照并提交值命令，动作携带会话 epoch，换档后旧动作被拒绝。
@@ -65,7 +66,7 @@ foreach ($t in "slacs_s1_checks","slacs_s4_checks","slacs_s5s6_checks","slacs_s7
 py tools/release.py
 ```
 
-输出为 `artifacts/SLACS2NG-Main-1.0.8/` 及同名 ZIP。首次发布或纹理变化时生成纹理包：
+输出为 `artifacts/SLACS2NG-Main-1.0.9/` 及同名 ZIP。首次发布或纹理变化时生成纹理包：
 
 ```powershell
 py tools/release.py --component textures
@@ -76,7 +77,7 @@ py tools/release.py --component textures
 ## 安装
 
 1. 备齐上表依赖，确认游戏为 1.6.1170。
-2. 将 `SLACS2NG-Textures-1.0.zip` 和 `SLACS2NG-Main-1.0.8.zip` 分别直接拖入 MO2，安装成两个独立模组并同时启用；无需预先解压。启用 `SLACS_2_Plus_SCO.esp`。压缩包根目录直接对应游戏 Data 内容；手动安装时合并到游戏 `Data/`。
+2. 将 `SLACS2NG-Textures-1.0.zip` 和 `SLACS2NG-Main-1.0.9.zip` 分别直接拖入 MO2，安装成两个独立模组并同时启用；无需预先解压。启用 `SLACS_2_Plus_SCO.esp`。压缩包根目录直接对应游戏 Data 内容；手动安装时合并到游戏 `Data/`。
 3. 按[安装说明](package/README.zh-CN.md#racemenu-必须调整的设置)设置 `skee64.ini` 并重启游戏；菜单会显示 RaceMenu 实际容量。
 4. 进游戏按 F1 打开菜单。
 

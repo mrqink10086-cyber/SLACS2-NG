@@ -52,6 +52,17 @@ namespace slacs
 
 	struct MenuSnapshot
 	{
+		std::size_t activeCount{};
+		std::size_t trackedCount{};
+		std::size_t queueDepth{};
+		std::size_t pendingVisuals{};
+		std::size_t pendingEffects{};
+		std::uint64_t mergedVisuals{};
+		std::uint64_t overlaySubmits{};
+		std::uint64_t averagePumpUs{};
+		std::uint64_t peakPumpUs{};
+		std::uint64_t lastVisualUs{};
+		std::uint64_t peakVisualUs{};
 		SessionEpoch epoch{};
 		Revision revision{};
 		bool sessionReady{};

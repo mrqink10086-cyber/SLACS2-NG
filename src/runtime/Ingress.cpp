@@ -39,6 +39,18 @@ namespace slacs
 		IngressResult result{};
 		{
 			std::lock_guard lock(mutex_);
+			// Only consecutive, idempotent notifications can share a queue entry.
+			if (open_ && !queue_.empty()) {
+				const auto duplicate = [&]<class T>() {
+					const auto* event = std::get_if<T>(&a_command);
+					const auto* last = std::get_if<T>(&queue_.back());
+					return event && last && event->formId == last->formId && event->epoch == last->epoch;
+				};
+				if (duplicate.operator()<EquipmentChanged>() || duplicate.operator()<Actor3DChanged>() ||
+					duplicate.operator()<OverlayInstalled>()) {
+					return { IngressStatus::Accepted, std::nullopt };
+				}
+			}
 			wake = wake_;
 			result = enqueueLocked(std::move(a_command));
 		}
